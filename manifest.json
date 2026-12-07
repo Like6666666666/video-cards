@@ -1,9 +1,9 @@
 {
   "id": "video-cards",
-  "name": "视频卡片 Video Cards",
-  "version": "0.1.1",
+  "name": "Video Cards",
+  "version": "0.1.2",
   "minAppVersion": "1.4.0",
-  "description": "把视频链接渲染成封面卡片（Markdown 与 Canvas），支持 Obsidian 内播放、卡片右下角 yt-dlp 爬取解析、插入空白卡片粘贴链接自动生成封面。",
+  "description": "Turn video links into cover cards in Markdown and Canvas, play videos inside Obsidian, parse videos with yt-dlp from the card corner, and auto-generate covers from pasted links.",
   "author": "Leo",
   "isDesktopOnly": true
 }
