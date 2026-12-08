@@ -15,6 +15,16 @@ const { spawn } = require('child_process');
 const PLUGIN_ID = 'video-cards';
 const CARD_FOLDER = '视频卡片';
 
+/* 插件更新：下载直链写死，只替换程序文件，data.json 设置永远保留 */
+const UPDATE = {
+  repo: 'Like6666666666/video-cards',
+  latest: '0.1.3',
+  page: 'https://github.com/Like6666666666/video-cards/releases/latest',
+  base: 'https://github.com/Like6666666666/video-cards/releases/download/{tag}/',
+  files: ['main.js', 'manifest.json', 'styles.css'],
+  interval: 24 * 60 * 60 * 1000
+};
+
 const DEFAULTS = {
   ytdlpPath: '',
   playMode: 'auto', // auto | iframe | video | external
@@ -472,6 +482,29 @@ class VideoCardsSettingTab extends PluginSettingTab {
         this.display();
       }));
 
+    containerEl.createEl('h3', { text: '版本与更新' });
+    new Setting(containerEl)
+      .setName('当前版本')
+      .setDesc(`v${this.plugin.pluginVersion()} · 下载直链已写在插件内；更新只替换 main.js / manifest.json / styles.css，卡片与插件设置（data.json）不会丢失。`)
+      .addButton((b) => b.setButtonText('检查更新').onClick(async () => {
+        await this.plugin.checkUpdate(true);
+        this.display();
+      }));
+
+    const info = this.plugin.updateInfo;
+    if (info && info.newer) {
+      new Setting(containerEl)
+        .setName(`发现新版本 v${info.tag}`)
+        .setDesc((info.notes ? info.notes + '\n' : '') + '更新前会自动备份 data.json，更新后重新启用插件即可。')
+        .addButton((b) => b.setButtonText('立即更新').setCta().onClick(async () => {
+          await this.plugin.installUpdate();
+          this.display();
+        }))
+        .addButton((b) => b.setButtonText('打开发布页').onClick(() => {
+          window.open(info.page, '_blank');
+        }));
+    }
+
     containerEl.createEl('h3', { text: '使用方法' });
     const help = containerEl.createDiv({ cls: 'vc-setting-note' });
     help.innerHTML = [
@@ -495,6 +528,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
     if (!this.settings.engineInfo) this.settings.engineInfo = null;
     this.sibling = this.readSiblingCrawlConfig();
     this.pluginDir = path.join(this.vaultBase(), '.obsidian', 'plugins', PLUGIN_ID);
+    this.updateInfo = null;
 
     this.registerMarkdownCodeBlockProcessor('vcard', (source, el) => {
       this.renderCard(source, el);
@@ -545,6 +579,103 @@ module.exports = class VideoCardsPlugin extends Plugin {
     );
 
     this.addSettingTab(new VideoCardsSettingTab(this.app, this));
+
+    this.addCommand({
+      id: 'vc-check-update',
+      name: '检查插件更新',
+      callback: () => this.checkUpdate(true)
+    });
+
+    // 每天最多静默检查一次；只提示，不自动替换，装不装由用户决定
+    if (!this.settings.lastUpdateCheck || Date.now() - this.settings.lastUpdateCheck > UPDATE.interval) {
+      this.settings.lastUpdateCheck = Date.now();
+      this.saveSettings();
+      setTimeout(async () => {
+        const info = await this.checkUpdate(false);
+        if (info && info.newer) new Notice(`视频卡片有新版本 v${info.tag}（当前 v${this.pluginVersion()}），可在设置里一键更新`, 9000);
+      }, 3000);
+    }
+  }
+
+  pluginVersion() {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(this.pluginDir, 'manifest.json'), 'utf8')).version || UPDATE.latest;
+    } catch (e) {
+      return UPDATE.latest;
+    }
+  }
+
+  static cmpVer(a, b) {
+    const pa = String(a || '').match(/(\d+)\.(\d+)\.(\d+)/);
+    const pb = String(b || '').match(/(\d+)\.(\d+)\.(\d+)/);
+    if (!pa || !pb) return 0;
+    for (let i = 1; i <= 3; i++) {
+      if (+pa[i] !== +pb[i]) return +pa[i] > +pb[i] ? 1 : -1;
+    }
+    return 0;
+  }
+
+  async checkUpdate(manual) {
+    try {
+      const res = await requestUrl({
+        url: `https://api.github.com/repos/${UPDATE.repo}/releases/latest`,
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      const j = res.json || JSON.parse(res.text);
+      const tag = String(j.tag_name || '').replace(/^v/i, '');
+      const cur = this.pluginVersion();
+      if (!tag) throw new Error('版本号缺失');
+      this.updateInfo = {
+        tag,
+        current: cur,
+        newer: VideoCardsPlugin.cmpVer(tag, cur) > 0,
+        notes: String(j.body || '').slice(0, 400),
+        page: j.html_url || UPDATE.page
+      };
+      if (manual) {
+        new Notice(this.updateInfo.newer
+          ? `发现新版本 v${tag}（当前 v${cur}），可在设置里更新`
+          : `已是最新版本 v${cur}`);
+      }
+    } catch (e) {
+      this.updateInfo = null;
+      if (manual) new Notice('检查更新失败：' + e.message, 8000);
+    }
+    return this.updateInfo;
+  }
+
+  async installUpdate() {
+    const info = this.updateInfo;
+    if (!info || !info.newer) {
+      new Notice('没有可安装的新版本');
+      return;
+    }
+    const dir = this.pluginDir;
+    // 先备份插件设置，更新只覆盖程序文件
+    let backup = '';
+    try {
+      const dataFile = path.join(dir, 'data.json');
+      if (fs.existsSync(dataFile)) {
+        backup = path.join(dir, `data.json.bak-${Date.now()}`);
+        fs.copyFileSync(dataFile, backup);
+      }
+    } catch (e) { /* 备份失败不阻塞更新 */ }
+    try {
+      const base = UPDATE.base.replace('{tag}', info.tag);
+      for (const f of UPDATE.files) {
+        const res = await requestUrl({ url: base + f });
+        fs.writeFileSync(path.join(dir, f), Buffer.from(res.arrayBuffer));
+      }
+      new Notice(
+        `已更新到 v${info.tag}。请在「设置 → 第三方插件」里关闭再启用视频卡片，或重启 Obsidian。` +
+        (backup ? `\n原设置已备份为 ${path.basename(backup)}` : '') +
+        '\n卡片与解析缓存不会丢失。',
+        12000
+      );
+      this.updateInfo = null;
+    } catch (e) {
+      new Notice('更新失败：' + e.message + '（可稍后重试，现有版本不受影响）', 10000);
+    }
   }
 
   onunload() {}
