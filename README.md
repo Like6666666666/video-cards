@@ -1,9 +1,38 @@
+<!-- vc-en-readme -->
+# Video Cards
+
+Turn video links into cover cards inside Markdown notes and Canvas boards. The plugin renders a video cover card, plays the video inline when a platform embed or direct stream is available, and can parse the link with yt-dlp from the card corner. It also supports inserting a blank card and pasting a link to auto-generate a cover, plus a right-click insert menu in Canvas.
+
+## Features
+
+- Insert video cover cards in Markdown notes (code block language vcard) and on Canvas.
+- Inline playback for Bilibili and YouTube via embeds; other platforms fall back to a direct mp4 stream when yt-dlp resolves one, otherwise an open-in-browser action.
+- Card-corner parse action powered by yt-dlp (title, cover, duration, uploader, direct URL), with local caching.
+- Blank-card flow: paste a video URL and the cover is generated automatically.
+- Canvas right-click context menu to insert a card.
+- Built-in platform catalog and connectivity checks for Bilibili, YouTube, AcFun, Douyin, X, Xiaohongshu, Instagram, Facebook, TikTok, Vimeo, Twitch and SoundCloud.
+
+## Permissions and privacy
+
+- Filesystem (Node fs): reads the plugin own settings and cache, and optionally the sibling video-crawl plugin configuration; it does not browse arbitrary files.
+- Shell (child_process): only spawns the local yt-dlp binary to parse video URLs you explicitly submit.
+- Clipboard: read only when you use the paste or clipboard insert action to read a link you copied.
+- Network access is limited to the supported video platforms, yt-dlp checks and a user-configured proxy.
+
+## Installation
+
+1. In Obsidian, open Settings, then Community plugins.
+2. Search for Video Cards, install and enable it.
+3. Desktop only (macOS, Windows, Linux). Parsing requires a local yt-dlp binary; the plugin can detect the bundled yt-dlp of the sibling video-crawl plugin.
+
+---
+
 # 视频卡片 Video Cards（Obsidian 插件）
 
 把视频链接渲染成封面卡片，支持 Markdown 笔记与 Canvas 画布，可在 Obsidian 内播放，卡片右下角可调用 yt-dlp 爬取解析；插入弹窗内置常用平台列表与连通性检测。
 
 - 插件 ID：`video-cards`
-- 版本：0.1.1
+- 版本：0.1.3
 - 适用：Obsidian 1.4.0+，桌面端（macOS / Windows / Linux；解析依赖本机 yt-dlp 子进程）
 
 ## 启用 / 更新
