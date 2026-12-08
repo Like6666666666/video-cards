@@ -1,9 +1,9 @@
 {
   "id": "video-cards",
   "name": "Video Cards",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAppVersion": "1.4.0",
-  "description": "Turn video links into cover cards in Markdown and Canvas, play videos inside Obsidian, parse videos with yt-dlp from the card corner, and auto-generate covers from pasted links.",
+  "description": "Turn video links into cover cards in Markdown notes and Canvas, play videos inline, parse links with yt-dlp from the card corner, and auto-generate covers from pasted links.",
   "author": "Leo",
   "isDesktopOnly": true
 }
