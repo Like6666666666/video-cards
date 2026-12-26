@@ -201,3 +201,123 @@
 .vc-platform-note { width: 100%; color: var(--text-faint); font-size: 11px; padding-left: 96px; }
 .vc-platform-one { padding: 1px 10px; font-size: 11px; }
 .vc-platform-btnrow { display: flex; gap: 8px; margin-top: 10px; }
+
+/* v0.2.0：卡片备注 / 笔记、标签、备注编辑与 VPS 导入 */
+.vc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.vc-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+  border: 1px solid var(--background-modifier-border);
+}
+.vc-notes {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vc-note-block { display: flex; flex-direction: column; gap: 3px; }
+.vc-note-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  text-transform: uppercase;
+}
+.vc-note-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-normal);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.vc-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.vc-note-edit-btn {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.vc-note-edit-btn:hover {
+  color: var(--text-accent);
+  border-color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+
+/* 备注编辑 Modal */
+.vc-note-modal .vc-field-label {
+  display: block;
+  margin: 10px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.vc-note-modal .vc-note-input,
+.vc-import-modal .vc-note-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.vc-note-modal .vc-notes-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 120px;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+/* 导入 VPS Modal */
+.vc-import-modal .vc-import-tip { margin-top: 4px; }
+.vc-import-modal .vc-import-btns { justify-content: flex-start; margin-top: 10px; }
+.vc-import-preview { margin-top: 10px; font-size: 12px; }
+.vc-import-ok { color: var(--text-success, #3fb950); font-weight: 600; }
+.vc-import-err { color: var(--text-error, #f85149); }
+.vc-import-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+.vc-import-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vc-import-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+.vc-import-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-import-note { flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); }
+.vc-import-more { color: var(--text-faint); font-size: 11.5px; }
+.vc-import-options { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.vc-import-check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }

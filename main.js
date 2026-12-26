@@ -18,7 +18,7 @@ const CARD_FOLDER = '视频卡片';
 /* 插件更新：下载直链写死，只替换程序文件，data.json 设置永远保留 */
 const UPDATE = {
   repo: 'Like6666666666/video-cards',
-  latest: '0.1.3',
+  latest: '0.2.0',
   page: 'https://github.com/Like6666666666/video-cards/releases/latest',
   base: 'https://github.com/Like6666666666/video-cards/releases/download/{tag}/',
   files: ['main.js', 'manifest.json', 'styles.css'],
@@ -35,7 +35,11 @@ const DEFAULTS = {
   showDownloadButton: true,
   cache: {},
   platformHealth: {},
-  engineInfo: null
+  engineInfo: null,
+  // VPS 联动：VPS 导出的 vps-obsidian-cards.json（或所在目录 / links.json / crawl.json）
+  vpsImportPath: '',
+  vpsImportFolder: '视频卡片/VPS',
+  vpsOverwrite: false
 };
 
 /* ---------------- 平台目录（插入弹窗展示 + 连通性检测） ---------------- */
@@ -109,11 +113,57 @@ function safeFileName(s) {
 }
 
 function parseVcardSource(source) {
-  const meta = { url: '', title: '', cover: '', platform: '', duration: 0, uploader: '' };
+  const meta = {
+    url: '', title: '', cover: '', platform: '', duration: 0, uploader: '',
+    note: '', notes: '', tags: [], category: '', videoType: '',
+    favorite: false, archived: false, vpsId: '', vpsSource: '', updatedAt: ''
+  };
   const lines = String(source || '').split(/\r?\n/);
   let bareUrl = '';
-  for (const raw of lines) {
+  let blockKey = '';
+  let blockLines = [];
+  let blockIndent = 2;
+
+  const assign = (k, v) => {
+    if (k === 'url') meta.url = v;
+    else if (k === 'title') meta.title = v;
+    else if (k === 'cover' || k === 'thumb') meta.cover = v;
+    else if (k === 'platform') meta.platform = v;
+    else if (k === 'duration') meta.duration = Number(v) || 0;
+    else if (k === 'uploader' || k === 'author') meta.uploader = v;
+    else if (k === 'note') meta.note = v;
+    else if (k === 'notes') meta.notes = v;
+    else if (k === 'tags') meta.tags = String(v).split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+    else if (k === 'category') meta.category = v;
+    else if (k === 'videotype' || k === 'type') meta.videoType = v;
+    else if (k === 'favorite') meta.favorite = /^(true|1|yes|是)$/i.test(v);
+    else if (k === 'archived') meta.archived = /^(true|1|yes|是)$/i.test(v);
+    else if (k === 'vpsid') meta.vpsId = v;
+    else if (k === 'vpssource') meta.vpsSource = v;
+    else if (k === 'updatedat') meta.updatedAt = v;
+  };
+  const appendScalar = (k, extra) => {
+    if (!extra) return;
+    if (k === 'note') meta.note = [meta.note, extra].filter(Boolean).join('\n');
+    else if (k === 'notes') meta.notes = [meta.notes, extra].filter(Boolean).join('\n');
+    else if (k === 'title') meta.title = [meta.title, extra].filter(Boolean).join(' ');
+  };
+  const flushBlock = () => {
+    if (!blockKey) return;
+    meta[blockKey] = blockLines.join('\n').replace(/\s+$/, '');
+    blockKey = '';
+    blockLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
     const line = raw.trim();
+    if (blockKey) {
+      if (line === '') { blockLines.push(''); continue; }
+      const indent = raw.match(/^\s*/)[0].length;
+      if (indent >= blockIndent) { blockLines.push(raw.slice(blockIndent)); continue; }
+      flushBlock();
+    }
     if (!line) continue;
     // 裸链接优先，避免 https: 被误判成 key: value
     if (/^https?:\/\//i.test(line)) {
@@ -124,18 +174,202 @@ function parseVcardSource(source) {
     if (kv) {
       const k = kv[1].toLowerCase();
       const v = kv[2].trim();
-      if (k === 'url') meta.url = v;
-      else if (k === 'title') meta.title = v;
-      else if (k === 'cover') meta.cover = v;
-      else if (k === 'platform') meta.platform = v;
-      else if (k === 'duration') meta.duration = Number(v) || 0;
-      else if (k === 'uploader' || k === 'author') meta.uploader = v;
-    } else if (/^https?:\/\//i.test(line) && !bareUrl) {
-      bareUrl = line;
+      if (v === '|' || v === '>') {
+        blockKey = k;
+        blockLines = [];
+        let j = i + 1;
+        while (j < lines.length && lines[j].trim() === '') j++;
+        const ind = j < lines.length ? lines[j].match(/^\s*/)[0].length : 0;
+        blockIndent = ind > 0 ? ind : 2;
+        continue;
+      }
+      assign(k, v);
+      // 未用「|」的缩进续行（note / notes / title）
+      if (k === 'note' || k === 'notes' || k === 'title') {
+        const cont = [];
+        let j = i + 1;
+        while (j < lines.length) {
+          const r2 = lines[j];
+          if (r2.trim() === '') break;
+          const indent = r2.match(/^\s*/)[0].length;
+          if (indent >= 2 && !/^\s*[a-zA-Z_]+\s*:/.test(r2)) { cont.push(r2.trim()); j++; } else break;
+        }
+        if (cont.length) {
+          appendScalar(k, cont.join('\n'));
+          i = j - 1;
+        }
+      }
+      continue;
     }
+    if (/^https?:\/\//i.test(line) && !bareUrl) bareUrl = line;
   }
+  flushBlock();
   if (!meta.url && bareUrl) meta.url = bareUrl;
   return meta;
+}
+
+/* ---------------- vcard 生成（写回源文件 / 导入 VPS 卡片共用） ---------------- */
+
+function yamlOneLine(v) {
+  return String(v == null ? '' : v).replace(/\s*\r?\n\s*/g, ' ').trim();
+}
+
+function safeFence(v) {
+  return String(v == null ? '' : v).replace(/```/g, '`\u200B``');
+}
+
+function vcardMetaFrom(item) {
+  const it = item || {};
+  const p = it.platform || detectPlatform(it.url || '').platform;
+  return {
+    url: String(it.url || '').trim(),
+    title: it.title || '',
+    cover: it.cover || '',
+    platform: p || 'generic',
+    duration: Number(it.duration) || 0,
+    uploader: it.uploader || '',
+    category: it.category || '',
+    videoType: it.videoType || '',
+    tags: Array.isArray(it.tags) ? it.tags : [],
+    note: it.note || '',
+    notes: it.notes || '',
+    favorite: !!it.favorite,
+    archived: !!it.archived,
+    vpsId: it.vpsId || it.id || '',
+    vpsSource: it.vpsSource || it.source || '',
+    updatedAt: it.updatedAt || ''
+  };
+}
+
+function buildVcardBlock(meta) {
+  const m = vcardMetaFrom(meta);
+  const lines = ['```vcard'];
+  lines.push(`url: ${m.url}`);
+  const kv = (k, v) => {
+    const s = safeFence(yamlOneLine(v));
+    if (s) lines.push(`${k}: ${s}`);
+  };
+  kv('title', m.title);
+  kv('cover', m.cover);
+  kv('platform', m.platform);
+  if (m.duration) lines.push(`duration: ${m.duration}`);
+  kv('uploader', m.uploader);
+  kv('category', m.category);
+  kv('videoType', m.videoType);
+  if (m.tags.length) kv('tags', m.tags.join(', '));
+  const block = (k, v) => {
+    const text = safeFence(String(v == null ? '' : v).trim());
+    if (!text) return;
+    if (!text.includes('\n')) { lines.push(`${k}: ${yamlOneLine(text)}`); return; }
+    lines.push(`${k}: |`);
+    for (const ln of text.split('\n')) {
+      lines.push(ln.trimEnd() === '' ? '' : `  ${ln.trimEnd()}`);
+    }
+  };
+  block('note', m.note);
+  block('notes', m.notes);
+  kv('vpsId', m.vpsId);
+  kv('vpsSource', m.vpsSource);
+  if (m.favorite) lines.push('favorite: true');
+  if (m.archived) lines.push('archived: true');
+  kv('updatedAt', m.updatedAt);
+  lines.push('```');
+  return lines.join('\n');
+}
+
+/* ---------------- VPS 导出数据归一化（vps-obsidian-cards.json / links.json / crawl.json） ---------------- */
+
+function shortHash(str) {
+  const s = String(str || '').trim().toLowerCase();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0').slice(0, 6);
+}
+
+function parseTags(v) {
+  if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean);
+  if (typeof v === 'string') return v.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+  return [];
+}
+
+function normalizeVpsItem(raw, source) {
+  const r = raw || {};
+  const url = String(r.url || r.webpageUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) return null;
+  const note = String(r.note || '').trim();
+  let notes = String(r.notes || '').trim();
+  if (!notes && r.description) notes = String(r.description).trim();
+  if (!notes && r.subject) notes = `主题：${String(r.subject).trim()}`;
+  if (!notes && r.summary) notes = String(r.summary).trim();
+  return {
+    id: String(r.id || ''),
+    source: String(r.source || source || 'link'),
+    url,
+    title: String(r.title || '').trim(),
+    cover: String(r.cover || r.thumbUrl || r.thumbnail || '').trim(),
+    platform: String(r.platform || '').trim(),
+    duration: Number(r.duration) || 0,
+    uploader: String(r.uploader || '').trim(),
+    category: String(r.category || '').trim(),
+    videoType: String(r.videoType || '').trim(),
+    tags: parseTags(r.tags),
+    note,
+    notes,
+    favorite: !!r.favorite,
+    archived: !!r.archived || r.status === 'archived',
+    createdAt: String(r.createdAt || r.addedAt || r.at || ''),
+    updatedAt: String(r.updatedAt || r.createdAt || r.addedAt || r.at || ''),
+    file: String(r.file || r.archivedPath || '')
+  };
+}
+
+function normalizeVpsData(data) {
+  const out = [];
+  const seen = new Set();
+  const push = (raw, source) => {
+    const it = normalizeVpsItem(raw, source);
+    if (!it) return;
+    const key = it.url.toLowerCase().replace(/\/+$/, '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(it);
+  };
+  if (!data) return out;
+  if (Array.isArray(data.items)) for (const it of data.items) push(it, 'link');
+  if (Array.isArray(data.links)) for (const it of data.links) push(it, 'link');
+  if (Array.isArray(data.jobs)) for (const it of data.jobs) push(it, 'crawl');
+  if (Array.isArray(data.watch)) for (const it of data.watch) push(it, 'watch');
+  if (Array.isArray(data.library)) for (const it of data.library) push(it, 'library');
+  return out;
+}
+
+function vpsCardFileName(item) {
+  const it = item || {};
+  const base = String(it.title || it.url || 'video')
+    .replace(/[\\/:*?"<>|#^\[\]\r\n\t]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60)
+    .trim() || 'video';
+  return `${base}-${shortHash(it.url)}.md`;
+}
+
+function buildVpsCardFile(item) {
+  const it = item || {};
+  const front = ['---'];
+  if (it.id) front.push(`vpsId: ${JSON.stringify(it.id)}`);
+  front.push(`vpsSource: ${it.source || 'link'}`);
+  if (it.tags && it.tags.length) front.push(`tags: [${it.tags.map((t) => JSON.stringify(t)).join(', ')}]`);
+  if (it.category) front.push(`category: ${JSON.stringify(it.category)}`);
+  if (it.videoType) front.push(`videoType: ${JSON.stringify(it.videoType)}`);
+  front.push(`favorite: ${!!it.favorite}`);
+  front.push(`archived: ${!!it.archived}`);
+  if (it.updatedAt) front.push(`updatedAt: ${JSON.stringify(it.updatedAt)}`);
+  front.push('---');
+  return `${front.join('\n')}\n\n${buildVcardBlock(vcardMetaFrom(item))}\n`;
 }
 
 function buildEmbed(meta) {
@@ -393,6 +627,167 @@ class UrlInputModal extends Modal {
   }
 }
 
+/* ---------------- 编辑备注 / 笔记 Modal ---------------- */
+
+class NoteEditModal extends Modal {
+  constructor(app, opts) {
+    super(app);
+    this.opts = opts || {};
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.addClass('vc-note-modal');
+    contentEl.createEl('h2', { text: '编辑卡片备注与笔记' });
+    if (this.opts.title) contentEl.createEl('p', { cls: 'vc-modal-hint', text: this.opts.title });
+    contentEl.createEl('label', { cls: 'vc-field-label', text: '备注（短文本，显示在卡片简介位置）' });
+    this.noteInput = contentEl.createEl('input', {
+      cls: 'vc-note-input',
+      attr: { type: 'text', placeholder: '一句话备注…', value: this.opts.note || '' }
+    });
+    contentEl.createEl('label', { cls: 'vc-field-label', text: '笔记（多行，自动换行保存）' });
+    this.notesInput = contentEl.createEl('textarea', {
+      cls: 'vc-notes-input',
+      attr: { rows: '8', placeholder: '可写多行笔记…' }
+    });
+    this.notesInput.value = this.opts.notes || '';
+    const row = contentEl.createDiv({ cls: 'vc-modal-row' });
+    const cancel = row.createEl('button', { text: '取消' });
+    cancel.addEventListener('click', () => this.close());
+    const save = row.createEl('button', { text: '保存到卡片', cls: 'mod-cta' });
+    save.addEventListener('click', () => {
+      const note = this.noteInput.value.trim();
+      const notes = this.notesInput.value.replace(/\r\n/g, '\n').trim();
+      this.close();
+      if (typeof this.opts.onSave === 'function') this.opts.onSave(note, notes);
+    });
+    setTimeout(() => this.noteInput.focus(), 30);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+/* ---------------- 导入 VPS 链接与笔记 Modal ---------------- */
+
+class VpsImportModal extends Modal {
+  constructor(app, plugin, onDone) {
+    super(app);
+    this.plugin = plugin;
+    this.onDone = onDone;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.addClass('vc-import-modal');
+    contentEl.createEl('h2', { text: '导入 VPS 链接与笔记' });
+    contentEl.createEl('p', {
+      cls: 'vc-modal-hint',
+      text: '读取 VPS 导出的 vps-obsidian-cards.json（或 links.json / 视频抓取的 crawl.json，或这些文件所在目录），批量生成视频卡片，备注与笔记会一起写进卡片。'
+    });
+
+    contentEl.createEl('label', { cls: 'vc-field-label', text: 'VPS 导出文件或目录路径' });
+    this.pathInput = contentEl.createEl('input', {
+      cls: 'vc-note-input vc-import-path',
+      attr: {
+        type: 'text',
+        placeholder: '例如 /Users/你/Documents/VPS导出 或 …/vps-obsidian-cards.json',
+        value: this.plugin.settings.vpsImportPath || ''
+      }
+    });
+    contentEl.createEl('p', {
+      cls: 'vc-modal-hint vc-import-tip',
+      text: '留空则自动查找：<仓库>/VPS导出/vps-obsidian-cards.json。也可以在插件设置里固定填写。'
+    });
+
+    const row = contentEl.createDiv({ cls: 'vc-modal-row vc-import-btns' });
+    const readBtn = row.createEl('button', { text: '读取预览' });
+    this.previewEl = contentEl.createDiv({ cls: 'vc-import-preview' });
+
+    contentEl.createDiv({ cls: 'vc-import-options' });
+    const optRow = contentEl.createDiv({ cls: 'vc-import-options' });
+    this.onlyNoted = this.wrapCheck(optRow, '仅导入带备注 / 笔记的条目', false);
+    this.overwrite = this.wrapCheck(optRow, '覆盖已存在的同名卡片', !!this.plugin.settings.vpsOverwrite);
+
+    const row2 = contentEl.createDiv({ cls: 'vc-modal-row' });
+    const cancel = row2.createEl('button', { text: '取消' });
+    cancel.addEventListener('click', () => this.close());
+    this.importBtn = row2.createEl('button', { text: '开始导入', cls: 'mod-cta' });
+    this.importBtn.disabled = true;
+
+    let previewData = null;
+    readBtn.addEventListener('click', async () => {
+      readBtn.disabled = true;
+      readBtn.setText('读取中…');
+      try {
+        previewData = await this.plugin.readVpsSource(this.pathInput.value);
+        const items = normalizeVpsData(previewData);
+        const noted = items.filter((it) => it.note || it.notes).length;
+        this.previewEl.empty();
+        this.previewEl.createSpan({ cls: 'vc-import-ok', text: `读取成功：共 ${items.length} 条，其中 ${noted} 条带备注 / 笔记` });
+        const list = this.previewEl.createDiv({ cls: 'vc-import-list' });
+        for (const it of items.slice(0, 8)) {
+          const line = list.createDiv({ cls: 'vc-import-item' });
+          line.createSpan({ cls: 'vc-import-badge', text: it.source === 'link' ? '链接' : '爬取' });
+          line.createSpan({ cls: 'vc-import-name', text: it.title || it.url });
+          if (it.note || it.notes) line.createSpan({ cls: 'vc-import-note', text: '· ' + String(it.note || it.notes).replace(/\n/g, ' ').slice(0, 28) });
+        }
+        if (items.length > 8) this.previewEl.createDiv({ cls: 'vc-import-more', text: `… 还有 ${items.length - 8} 条` });
+        this.importBtn.disabled = items.length === 0;
+        this.importBtn.setText(items.length ? `开始导入（${items.length} 条）` : '开始导入');
+      } catch (e) {
+        this.previewEl.empty();
+        this.previewEl.createSpan({ cls: 'vc-import-err', text: String(e.message || e) });
+        this.importBtn.disabled = true;
+      } finally {
+        readBtn.disabled = false;
+        readBtn.setText('读取预览');
+      }
+    });
+
+    this.importBtn.addEventListener('click', async () => {
+      if (!previewData) return;
+      this.importBtn.disabled = true;
+      this.importBtn.setText('导入中…');
+      try {
+        const p = this.pathInput.value.trim();
+        this.plugin.settings.vpsImportPath = p;
+        this.plugin.settings.vpsOverwrite = !!this.overwrite.checked;
+        await this.plugin.saveSettings();
+        const r = await this.plugin.importVpsData({
+          path: p,
+          data: previewData,
+          onlyWithNote: !!this.onlyNoted.checked,
+          overwrite: !!this.overwrite.checked
+        });
+        new Notice(
+          `VPS 导入完成：新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}（共 ${r.total} 条，目录 ${r.folder}）`,
+          9000
+        );
+        this.close();
+        if (typeof this.onDone === 'function') this.onDone(r);
+      } catch (e) {
+        new Notice('导入失败：' + (e.message || e), 9000);
+        this.importBtn.disabled = false;
+        this.importBtn.setText('开始导入');
+      }
+    });
+  }
+
+  wrapCheck(parent, text, checked) {
+    const label = parent.createEl('label', { cls: 'vc-import-check' });
+    const cb = label.createEl('input', { attr: { type: 'checkbox' } });
+    cb.checked = !!checked;
+    label.createSpan({ text });
+    return cb;
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 /* ---------------- 设置页 ---------------- */
 
 class VideoCardsSettingTab extends PluginSettingTab {
@@ -482,6 +877,44 @@ class VideoCardsSettingTab extends PluginSettingTab {
         this.display();
       }));
 
+    containerEl.createEl('h3', { text: 'VPS 联动（链接 + 备注 / 笔记）' });
+    containerEl.createEl('p', {
+      cls: 'vc-setting-note',
+      text: '读取 VPS 导出目录里的 vps-obsidian-cards.json（或 links.json、视频抓取 crawl.json），批量生成视频卡片，VPS 里的备注与笔记会一起写进卡片。'
+    });
+    new Setting(containerEl)
+      .setName('VPS 导出路径')
+      .setDesc('填 vps-obsidian-cards.json 文件，或它所在的目录；留空自动查找 <仓库>/VPS导出/vps-obsidian-cards.json。')
+      .addText((t) => t
+        .setPlaceholder('例如 /Users/你/Documents/VPS导出')
+        .setValue(this.plugin.settings.vpsImportPath || '')
+        .onChange(async (v) => {
+          this.plugin.settings.vpsImportPath = v.trim();
+          await this.plugin.saveSettings();
+        }));
+    new Setting(containerEl)
+      .setName('导入目标文件夹')
+      .setDesc('导入时卡片笔记的生成位置（不存在会自动创建）。')
+      .addText((t) => t
+        .setValue(this.plugin.settings.vpsImportFolder || '视频卡片/VPS')
+        .onChange(async (v) => {
+          this.plugin.settings.vpsImportFolder = v.trim() || '视频卡片/VPS';
+          await this.plugin.saveSettings();
+        }));
+    new Setting(containerEl)
+      .setName('覆盖已存在的卡片')
+      .setDesc('关闭时，已存在同名卡片会跳过（保留你在 Obsidian 里改过的备注 / 笔记）。')
+      .addToggle((t) => t
+        .setValue(!!this.plugin.settings.vpsOverwrite)
+        .onChange(async (v) => {
+          this.plugin.settings.vpsOverwrite = v;
+          await this.plugin.saveSettings();
+        }));
+    new Setting(containerEl)
+      .setName('导入 VPS 链接与笔记')
+      .setDesc('打开导入窗口：可选路径、预览条数、按需覆盖，导入后卡片显示备注与笔记。')
+      .addButton((b) => b.setButtonText('打开导入窗口').setCta().onClick(() => this.plugin.openVpsImport()));
+
     containerEl.createEl('h3', { text: '版本与更新' });
     new Setting(containerEl)
       .setName('当前版本')
@@ -513,7 +946,9 @@ class VideoCardsSettingTab extends PluginSettingTab {
       '3. 卡片在阅读视图与实时预览中渲染；点击封面在 Obsidian 内播放。',
       '4. 卡片右下角「解析」调用 yt-dlp 抓取标题、封面、时长与直链；下载功能复用已安装的「视频抓取 video-crawl」插件。',
       '5. 打开一个 Canvas 画布后执行「在当前画布插入视频卡片」，会生成卡片笔记并作为文件节点放入画布。',
-      '6. 支持 B站、YouTube、AcFun、抖音、X、小红书等；部分平台（如 YouTube 高清、X）需要在上方配置 cookies / 代理。'
+      '6. 支持 B站、YouTube、AcFun、抖音、X、小红书等；部分平台（如 YouTube 高清、X）需要在上方配置 cookies / 代理。',
+      '7. 卡片支持 <code>note</code>（备注）与 <code>notes</code>（多行笔记）字段；卡片底部点「✎ 备注」可编辑并写回当前笔记的 vcard 代码块。',
+      '8. 在 VPS 里点「导出到 Obsidian 视频卡片」，再执行命令「导入 VPS 链接与笔记」，即可把 VPS 的链接、备注与笔记批量变成卡片。'
     ].join('<br>');
   }
 }
@@ -530,8 +965,8 @@ module.exports = class VideoCardsPlugin extends Plugin {
     this.pluginDir = path.join(this.vaultBase(), '.obsidian', 'plugins', PLUGIN_ID);
     this.updateInfo = null;
 
-    this.registerMarkdownCodeBlockProcessor('vcard', (source, el) => {
-      this.renderCard(source, el);
+    this.registerMarkdownCodeBlockProcessor('vcard', (source, el, ctx) => {
+      this.renderCard(source, el, ctx);
     });
 
     this.addRibbonIcon('play', '插入视频卡片', () => this.openInsertModal());
@@ -579,6 +1014,12 @@ module.exports = class VideoCardsPlugin extends Plugin {
     );
 
     this.addSettingTab(new VideoCardsSettingTab(this.app, this));
+
+    this.addCommand({
+      id: 'vc-import-vps',
+      name: '导入 VPS 链接与笔记（视频卡片）',
+      callback: () => this.openVpsImport()
+    });
 
     this.addCommand({
       id: 'vc-check-update',
@@ -892,7 +1333,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
 
   /* ---------- Markdown 卡片渲染 ---------- */
 
-  renderCard(source, el) {
+  renderCard(source, el, ctx) {
     const parsed = parseVcardSource(source);
     if (!parsed.url) {
       el.createEl('div', { cls: 'vc-status vc-err', text: '视频卡片缺少 url 字段' });
@@ -950,6 +1391,43 @@ module.exports = class VideoCardsPlugin extends Plugin {
     if (meta.duration) metaLine.createSpan({ text: formatDuration(meta.duration) });
     const link = metaLine.createEl('a', { text: '原链接', attr: { href: meta.url, target: '_blank', rel: 'noopener' } });
     link.addEventListener('click', (e) => e.stopPropagation());
+
+    // 分类 / 类型 / 标签 chips（来自 vcard 字段或 VPS 导入）
+    const chipTexts = [];
+    if (parsed.category) chipTexts.push(parsed.category);
+    if (parsed.videoType) chipTexts.push(parsed.videoType);
+    if (Array.isArray(parsed.tags)) for (const t of parsed.tags) chipTexts.push('#' + t);
+    if (chipTexts.length) {
+      const chipRow = body.createDiv({ cls: 'vc-chips' });
+      for (const c of chipTexts) chipRow.createSpan({ cls: 'vc-chip', text: c });
+    }
+
+    // 备注 / 笔记（来自 VPS 或卡片 note / notes 字段）
+    const noteText = String(parsed.note || '').trim();
+    const notesText = String(parsed.notes || '').trim();
+    if (noteText || notesText) {
+      const noteBox = body.createDiv({ cls: 'vc-notes' });
+      if (noteText) {
+        const b = noteBox.createDiv({ cls: 'vc-note-block' });
+        b.createSpan({ cls: 'vc-note-label', text: '备注' });
+        b.createDiv({ cls: 'vc-note-text', text: noteText });
+      }
+      if (notesText) {
+        const b = noteBox.createDiv({ cls: 'vc-note-block' });
+        b.createSpan({ cls: 'vc-note-label', text: '笔记' });
+        b.createDiv({ cls: 'vc-note-text', text: notesText });
+      }
+    }
+
+    // 卡片操作行：✎ 备注（写回当前 vcard 代码块）
+    const actions = body.createDiv({ cls: 'vc-card-actions' });
+    const editNoteBtn = actions.createEl('button', { cls: 'vc-note-edit-btn', text: '✎ 备注' });
+    editNoteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.editCardNote(parsed, { el, ctx });
+    });
+
     const statusEl = body.createDiv({ cls: 'vc-status' });
 
     // 静默补全快速平台元数据（不跑 yt-dlp）
@@ -1054,16 +1532,143 @@ module.exports = class VideoCardsPlugin extends Plugin {
   }
 
   buildCardMarkdown(meta) {
-    const fence = '```';
-    const lines = [fence + 'vcard'];
-    lines.push(`url: ${meta.url}`);
-    if (meta.title) lines.push(`title: ${meta.title}`);
-    if (meta.cover) lines.push(`cover: ${meta.cover}`);
-    if (meta.platform) lines.push(`platform: ${meta.platform}`);
-    if (meta.duration) lines.push(`duration: ${meta.duration}`);
-    if (meta.uploader) lines.push(`uploader: ${meta.uploader}`);
-    lines.push(fence);
-    return lines.join('\n');
+    return buildVcardBlock(meta);
+  }
+
+  /* ---------- VPS 联动：导入链接 + 备注 / 笔记 ---------- */
+
+  openVpsImport() {
+    new VpsImportModal(this.app, this).open();
+  }
+
+  async readVpsSource(pathStr) {
+    const os = require('os');
+    let p = String(pathStr || '').trim();
+    if (!p) p = path.join(this.vaultBase(), 'VPS导出', 'vps-obsidian-cards.json');
+    if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) {
+      p = path.join(os.homedir(), p.slice(1));
+    }
+    if (!path.isAbsolute(p)) p = path.join(this.vaultBase(), p);
+    let stat = null;
+    try { stat = fs.statSync(p); } catch (e) { stat = null; }
+    const candidates = [];
+    if (stat && stat.isDirectory()) {
+      candidates.push(
+        path.join(p, 'vps-obsidian-cards.json'),
+        path.join(p, 'links.json'),
+        path.join(p, 'crawl.json')
+      );
+    } else if (stat && stat.isFile()) {
+      candidates.push(p);
+    } else {
+      candidates.push(p, `${p}.json`, path.join(p, 'vps-obsidian-cards.json'));
+    }
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+          return JSON.parse(fs.readFileSync(c, 'utf8'));
+        }
+      } catch (e) { /* 尝试下一个 */ }
+    }
+    throw new Error(`无法读取 VPS 导出文件：${p}（请确认是 vps-obsidian-cards.json / links.json / crawl.json 或其所在目录）`);
+  }
+
+  async importVpsData(opts) {
+    const o = opts || {};
+    const data = o.data || await this.readVpsSource(o.path || this.settings.vpsImportPath || '');
+    let items = normalizeVpsData(data);
+    if (o.onlyWithNote) items = items.filter((it) => it.note || it.notes);
+    const folder = String(this.settings.vpsImportFolder || '视频卡片/VPS').replace(/^\/+|\/+$/g, '') || '视频卡片/VPS';
+    await this.ensureFolder(folder);
+    let added = 0, updated = 0, skipped = 0;
+    for (const item of items) {
+      const fname = vpsCardFileName(item);
+      const p = `${folder}/${fname}`;
+      const content = buildVpsCardFile(item);
+      const existing = this.app.vault.getAbstractFileByPath(p);
+      if (existing) {
+        if (o.overwrite) { await this.app.vault.modify(existing, content); updated++; }
+        else skipped++;
+      } else {
+        await this.app.vault.create(p, content);
+        added++;
+      }
+    }
+    return { added, updated, skipped, total: items.length, folder };
+  }
+
+  /* ---------- 卡片备注 / 笔记编辑（写回 vcard 代码块） ---------- */
+
+  editCardNote(parsed, refs) {
+    const meta = vcardMetaFrom(parsed);
+    new NoteEditModal(this.app, {
+      title: meta.title || meta.url,
+      note: meta.note,
+      notes: meta.notes,
+      onSave: async (note, notes) => {
+        meta.note = note;
+        meta.notes = notes;
+        let saved = false;
+        try {
+          saved = await this.updateCardSource(meta, refs, note, notes);
+        } catch (e) {
+          console.warn('save card note failed', e);
+        }
+        if (!saved) {
+          new Notice('未能写回源文件（卡片需位于 Markdown 笔记的 vcard 代码块中）', 6000);
+          return;
+        }
+        new Notice('备注已保存到卡片');
+        try {
+          const inner = buildVcardBlock(meta).split('\n').slice(1, -1).join('\n');
+          if (refs && refs.el) {
+            refs.el.empty();
+            this.renderCard(inner, refs.el, refs.ctx);
+          }
+        } catch (e) { /* 文件变更会触发 Obsidian 重新渲染 */ }
+      }
+    }).open();
+  }
+
+  async updateCardSource(meta, refs, note, notes) {
+    const ctx = refs && refs.ctx;
+    const el = refs && refs.el;
+    if (!ctx || !ctx.sourcePath || typeof ctx.getSectionInfo !== 'function') return false;
+    const file = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
+    if (!file) return false;
+    let info = null;
+    try { info = ctx.getSectionInfo(el); } catch (e) { info = null; }
+    if (!info) return false;
+    let changed = false;
+    await this.app.vault.process(file, (data) => {
+      const lines = data.split('\n');
+      const start = Number.isFinite(info.lineStart) ? info.lineStart : 0;
+      const end = Number.isFinite(info.lineEnd) ? info.lineEnd : lines.length - 1;
+      const from = Math.max(0, start - 2);
+      const to = Math.min(lines.length - 1, end + 2);
+      let open = -1;
+      let close = -1;
+      for (let i = from; i <= to; i++) {
+        if (/^\s*```vcard\s*$/.test(lines[i])) { open = i; break; }
+      }
+      if (open < 0) return data;
+      for (let i = open + 1; i <= to; i++) {
+        if (/^\s*```\s*$/.test(lines[i])) { close = i; break; }
+      }
+      if (close < 0) return data;
+      const innerRaw = lines.slice(open + 1, close).join('\n');
+      const merged = Object.assign(
+        {},
+        vcardMetaFrom(parseVcardSource(innerRaw)),
+        vcardMetaFrom(meta),
+        { note: note || '', notes: notes || '' }
+      );
+      const block = buildVcardBlock(merged).split('\n');
+      const out = lines.slice(0, open + 1).concat(block.slice(1, -1), lines.slice(close));
+      changed = true;
+      return out.join('\n');
+    });
+    return changed;
   }
 
   async insertCardAt(editor, url) {
@@ -1170,3 +1775,9 @@ module.exports.formatDuration = formatDuration;
 module.exports.buildEmbed = buildEmbed;
 module.exports.guessCover = guessCover;
 module.exports.extractFirstUrl = extractFirstUrl;
+module.exports.buildVcardBlock = buildVcardBlock;
+module.exports.normalizeVpsData = normalizeVpsData;
+module.exports.normalizeVpsItem = normalizeVpsItem;
+module.exports.buildVpsCardFile = buildVpsCardFile;
+module.exports.vpsCardFileName = vpsCardFileName;
+module.exports.shortHash = shortHash;

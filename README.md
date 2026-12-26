@@ -11,6 +11,8 @@ Turn video links into cover cards inside Markdown notes and Canvas boards. The p
 - Blank-card flow: paste a video URL and the cover is generated automatically.
 - Canvas right-click context menu to insert a card.
 - Built-in platform catalog and connectivity checks for Bilibili, YouTube, AcFun, Douyin, X, Xiaohongshu, Instagram, Facebook, TikTok, Vimeo, Twitch and SoundCloud.
+- Card remarks and notes (v0.2.0): `vcard` supports `note`, `notes` (multi-line), `tags`, `category`, `videoType`; notes are rendered on the card and can be edited in place (written back to the code block).
+- VPS integration (v0.2.0): import `vps-obsidian-cards.json` exported by the VPS app (or its `links.json` / `crawl.json`) to generate cards in bulk with the VPS remarks and notes attached.
 
 ## Permissions and privacy
 
@@ -32,7 +34,7 @@ Turn video links into cover cards inside Markdown notes and Canvas boards. The p
 把视频链接渲染成封面卡片，支持 Markdown 笔记与 Canvas 画布，可在 Obsidian 内播放，卡片右下角可调用 yt-dlp 爬取解析；插入弹窗内置常用平台列表与连通性检测。
 
 - 插件 ID：`video-cards`
-- 版本：0.1.3
+- 版本：0.2.0
 - 适用：Obsidian 1.4.0+，桌面端（macOS / Windows / Linux；解析依赖本机 yt-dlp 子进程）
 
 ## 启用 / 更新
@@ -85,7 +87,47 @@ uploader: UP主
 
 > 不同 Obsidian 版本的画布内部接口可能有差异；若节点创建失败，插件会自动改为打开卡片笔记，可手动拖入画布。
 
-### 4. 插入弹窗的平台列表与检测
+### 4. 卡片备注 / 笔记（v0.2.0）
+
+`vcard` 代码块在 `url / title / cover / platform / duration / uploader` 之外，新增支持：
+
+| 字段 | 说明 |
+|---|---|
+| `note` | 备注（短文本，显示在卡片「备注」区） |
+| `notes` | 多行笔记，支持 `notes: \|` 块标量（下一行起缩进 2 空格）或缩进续行 |
+| `tags` | 标签，逗号分隔（显示为 `#标签` chips） |
+| `category` / `videoType` | 分类 / 内容类型 chips |
+| `favorite` / `archived` | `true` / `false` |
+| `vpsId` / `vpsSource` / `updatedAt` | VPS 来源标识（导入时写入） |
+
+- 卡片底部点 **「✎ 备注」**：弹窗编辑「备注」与「笔记（多行）」，保存会写回当前笔记的 `vcard` 代码块并即时刷新卡片。
+- 手写示例：
+
+````markdown
+```vcard
+url: https://www.bilibili.com/video/BVxxxxxxxx
+title: 视频标题
+note: 一句话备注
+notes: |
+  第一行笔记
+  第二行笔记
+tags: 教程, 收藏
+```
+````
+
+### 5. 导入 VPS 链接与笔记（VPS → 视频卡片，v0.2.0）
+
+在 VPS 软件首页点「导出到 Obsidian 视频卡片」后（默认导出到 `应用文档/VPS导出/`，内含 `vps-obsidian-cards.json` 与 `cards/`）：
+
+1. Obsidian 命令面板执行 **「导入 VPS 链接与笔记（视频卡片）」**；或 设置 → 视频卡片 → **VPS 联动** →「打开导入窗口」。
+2. 填 **VPS 导出路径**（可以是 `vps-obsidian-cards.json`、它所在目录，或 VPS 的 `links.json` / 视频抓取 `crawl.json`；留空自动找 `<仓库>/VPS导出/vps-obsidian-cards.json`）。
+3. 点「读取预览」查看条数与带备注数量 → 选择「仅导入带备注 / 笔记的条目」「覆盖已存在的同名卡片」→ 点「开始导入」。
+4. 卡片生成在 `视频卡片/VPS/`（可在设置修改），每张卡片带 `vcard` 代码块（含备注 / 笔记 / 标签 / 分类），可直接显示与继续编辑。
+5. 已导入的卡片默认不会被覆盖，保留你在 Obsidian 里写的新备注；需要以 VPS 为准时打开「覆盖已存在卡片」。
+
+> 也可以把 VPS 导出目录里的 `cards/*.md` 直接复制进 Obsidian 仓库，卡片同样能被渲染，备注与笔记一样显示。
+
+### 6. 插入弹窗的平台列表与检测
 
 弹窗底部列出常用平台：**B站、YouTube、AcFun、抖音、X / Twitter、小红书、Instagram、Facebook、TikTok、Vimeo、Twitch、SoundCloud**。
 
@@ -103,6 +145,7 @@ uploader: UP主
 - **默认播放方式**：自动 / 平台 iframe / yt-dlp 直链 / 仅外部浏览器。
 - **解析代理、浏览器 Cookies**：留空时自动跟随「视频抓取 video-crawl」的配置（如 `http://127.0.0.1:7897`、`chrome`）。
 - **卡片宽度**、是否显示「解析 / 下载」按钮、封面缓存清除。
+- **VPS 联动**：VPS 导出路径、导入目标文件夹（默认 `视频卡片/VPS`）、覆盖已存在卡片开关、「打开导入窗口」。
 
 ## 支持平台与限制
 
@@ -137,3 +180,5 @@ uploader: UP主
 - **解析失败 / 检测超时**：先点设置里的「检测」确认 yt-dlp 可用；本机 `video-crawl` 自带的 PyInstaller 版 yt-dlp 首次启动可能需要 30–50 秒（系统校验 / 解压），属正常现象。也可用 `brew install yt-dlp` 安装系统版并在设置里指定路径以加快启动。错误末尾多为网络、cookies 或平台反爬提示。
 - **画布没有出现节点**：按提示打开生成的卡片笔记，手动拖入 Canvas。
 - **右键没有「插入视频卡片」**：Markdown 右键菜单仅在编辑视图生效；Canvas 右键菜单需在画布内空白处触发。
+- **导入 VPS 提示无法读取文件**：确认路径指向 `vps-obsidian-cards.json` / `links.json` / `crawl.json` 或所在目录；Windows 路径请用绝对路径（如 `C:\Users\你\Documents\VPS导出`）。
+- **导入后没看到备注**：VPS 里对应链接 / 爬取任务需要有备注或简介；导入时不要勾选「仅导入带备注」以外的过滤，且「覆盖已存在卡片」关闭时不会更新旧卡片。
