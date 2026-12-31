@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.3.0 - 2026-12-31
+
+- 卡片笔记富文本渲染：`note` / `notes` 容器加 `vc-note-md`，优先使用 Obsidian `MarkdownRenderer.render` 渲染 Markdown（图片、Mermaid、MathJax 公式、代码高亮、表格、列表与嵌入），不可用时回退内置 Markdown 渲染 / 纯文本显示；补全对应样式（长内容换行、表格与代码横向滚动、图片自适应宽度）。
+- `vcard` 代码块动态围栏：内容包含三个反引号时改用 4 个及以上反引号（或波浪线）围栏，移除零宽字符打散方案；`parseVcardSource` / 写回逻辑支持 3+ 反引号与波浪线围栏，并修复任意键 `|` / `>` 块标量、折叠块与显式缩进解析。
+- 备注编辑弹窗改为多行文本框（`textarea`），支持直接编辑 Markdown / 图片 / Mermaid / 公式；保存写回 `note` 并移除旧 `notes` 字段。
+- 导入 VPS 数据支持 `assets` 附件：读取 `vps-obsidian-cards.json` 的 `assets` 清单或同级 `assets/` 目录，将图片复制到卡片文件夹的 `attachments/`，并把 `vps-asset://<文件名>` 改写为 `attachments/<文件名>`（只改写复制成功的资源），导入完成提示显示附件数量。
+- 更新卡片代码块改用动态围栏查找（`findVcardFence`），修复含反引号笔记写回失败的问题。
+- 导出测试辅助函数 `fenceForText`、`assetNamesIn`、`rewriteAssetUris`、`findVcardFence`、`renderNoteMarkdown`；测试增至 15 项全部通过。
+
 ## 0.2.0 - 2026-12-26
 
 - 卡片新增备注 / 笔记能力：`vcard` 代码块支持 `note`（备注）、`notes`（多行笔记，支持 `|` 块标量与缩进续行）、`tags`、`category`、`videoType`、`favorite`、`vpsId`、`updatedAt` 字段；卡片上显示标签与备注 / 笔记区域。

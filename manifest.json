@@ -1,9 +1,9 @@
 {
   "id": "video-cards",
   "name": "Video Cards",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.4.0",
-  "description": "Turn video links into cover cards in Markdown notes and Canvas, play videos inline, parse links with yt-dlp, show and edit notes/remarks on cards, and import VPS exports (links + notes) as cards.",
+  "description": "Turn video links into cover cards in Markdown notes and Canvas, play videos inline, parse links with yt-dlp, render rich notes/remarks on cards (Markdown, images, Mermaid, MathJax), and import VPS exports (links + notes + assets) as cards.",
   "author": "Leo",
   "isDesktopOnly": true
 }

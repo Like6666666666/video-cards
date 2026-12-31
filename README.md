@@ -13,6 +13,7 @@ Turn video links into cover cards inside Markdown notes and Canvas boards. The p
 - Built-in platform catalog and connectivity checks for Bilibili, YouTube, AcFun, Douyin, X, Xiaohongshu, Instagram, Facebook, TikTok, Vimeo, Twitch and SoundCloud.
 - Card remarks and notes (v0.2.0): `vcard` supports `note`, `notes` (multi-line), `tags`, `category`, `videoType`; notes are rendered on the card and can be edited in place (written back to the code block).
 - VPS integration (v0.2.0): import `vps-obsidian-cards.json` exported by the VPS app (or its `links.json` / `crawl.json`) to generate cards in bulk with the VPS remarks and notes attached.
+- Rich notes and VPS note sync (v0.3.0): card `note` / `notes` render as Markdown via Obsidian `MarkdownRenderer` (images, Mermaid, MathJax, fenced code, tables); `vcard` blocks use dynamic fences when the note contains backticks; VPS note sync can pull/push notes and images through `<card>/attachments/`.
 
 ## Permissions and privacy
 
@@ -34,7 +35,7 @@ Turn video links into cover cards inside Markdown notes and Canvas boards. The p
 把视频链接渲染成封面卡片，支持 Markdown 笔记与 Canvas 画布，可在 Obsidian 内播放，卡片右下角可调用 yt-dlp 爬取解析；插入弹窗内置常用平台列表与连通性检测。
 
 - 插件 ID：`video-cards`
-- 版本：0.2.0
+- 版本：0.3.0
 - 适用：Obsidian 1.4.0+，桌面端（macOS / Windows / Linux；解析依赖本机 yt-dlp 子进程）
 
 ## 启用 / 更新
@@ -87,20 +88,22 @@ uploader: UP主
 
 > 不同 Obsidian 版本的画布内部接口可能有差异；若节点创建失败，插件会自动改为打开卡片笔记，可手动拖入画布。
 
-### 4. 卡片备注 / 笔记（v0.2.0）
+### 4. 卡片备注 / 笔记（v0.2.0，v0.3.0 支持富文本）
 
 `vcard` 代码块在 `url / title / cover / platform / duration / uploader` 之外，新增支持：
 
 | 字段 | 说明 |
 |---|---|
-| `note` | 备注（短文本，显示在卡片「备注」区） |
-| `notes` | 多行笔记，支持 `notes: \|` 块标量（下一行起缩进 2 空格）或缩进续行 |
+| `note` | 备注 / 笔记（v0.3.0 起按 Markdown 渲染：图片、Mermaid、MathJax 公式、代码块、表格、列表） |
+| `notes` | 多行笔记，支持 `notes: \|` / `>` 块标量与任意显式缩进；同样按 Markdown 渲染 |
 | `tags` | 标签，逗号分隔（显示为 `#标签` chips） |
 | `category` / `videoType` | 分类 / 内容类型 chips |
 | `favorite` / `archived` | `true` / `false` |
 | `vpsId` / `vpsSource` / `updatedAt` | VPS 来源标识（导入时写入） |
 
-- 卡片底部点 **「✎ 备注」**：弹窗编辑「备注」与「笔记（多行）」，保存会写回当前笔记的 `vcard` 代码块并即时刷新卡片。
+- 卡片底部点 **「✎ 备注」**：弹窗内的「备注」「补充笔记」改为多行文本框（textarea），可编辑 Markdown / 图片 / Mermaid / 公式；保存会写回当前笔记的 `vcard` 代码块并即时刷新卡片。
+- `note` / `notes` 渲染（v0.3.0）：优先调用 Obsidian 自带 `MarkdownRenderer.render`，因此图片、`![[笔记]]` 嵌入、Mermaid、MathJax/LaTeX、代码高亮与表格的显示效果与 Obsidian 一致；不可用时回退内置 Markdown 渲染。
+- 动态围栏（v0.3.0）：当笔记内容包含三个反引号时，写回 `vcard` 代码块会自动改用 4 个及以上反引号（或波浪线）作围栏，解析同时支持 3+ 反引号与波浪线，不再插入零宽字符，旧卡片保持兼容。
 - 手写示例：
 
 ````markdown
@@ -127,7 +130,16 @@ tags: 教程, 收藏
 
 > 也可以把 VPS 导出目录里的 `cards/*.md` 直接复制进 Obsidian 仓库，卡片同样能被渲染，备注与笔记一样显示。
 
-### 6. 插入弹窗的平台列表与检测
+### 6. VPS 笔记双向互通与附件（v0.3.0）
+
+VPS v1.1.0 起，笔记页右上角同步按钮会扫描 VPS 设置里配置的「视频卡片笔记互通目录」（例如本插件的 `视频卡片/VPS/`）并与链接库笔记双向合并：Obsidian 卡片文件较新时拉取到 VPS，VPS 较新时只改写卡片 `vcard` 代码块内的 `note` 字段（保留其他字段顺序与卡片正文）。
+
+- **卡片侧无需手动操作**：用本插件的「✎ 备注」编辑并保存即可；插件会保留你在卡片里写的 Markdown、图片、Mermaid 与公式。
+- **图片附件**：VPS 推送笔记时会把笔记引用的图片复制到卡片同目录的 `attachments/`，并把 `vps-asset://<文件名>` 改写为 `attachments/<文件名>`；VPS 拉取时会识别 `![[图片名]]`、`![[attachments/图片名]]` 与标准 Markdown 本地图片并转回 `vps-asset://` 存入 VPS 资源库。
+- **导入 VPS 导出目录（v0.3.0）**：`importVpsData` 读取 `vps-obsidian-cards.json` 或导出目录时，会从 JSON 的 `assets` 清单 / 同级 `assets/` 目录复制图片到目标卡片文件夹的 `attachments/`，只改写成功复制的资源引用，导入完成提示会显示「附件 N」。
+- **兼容**：本插件 v0.3.0 同时支持 VPS 导出卡片里的 `../assets/<文件名>` 相对路径图片；`note` / `notes` 中的内容不会被插件改写，只有用户在备注弹窗保存时才更新 `vcard` 块。
+
+### 7. 插入弹窗的平台列表与检测
 
 弹窗底部列出常用平台：**B站、YouTube、AcFun、抖音、X / Twitter、小红书、Instagram、Facebook、TikTok、Vimeo、Twitch、SoundCloud**。
 
@@ -182,3 +194,5 @@ tags: 教程, 收藏
 - **右键没有「插入视频卡片」**：Markdown 右键菜单仅在编辑视图生效；Canvas 右键菜单需在画布内空白处触发。
 - **导入 VPS 提示无法读取文件**：确认路径指向 `vps-obsidian-cards.json` / `links.json` / `crawl.json` 或所在目录；Windows 路径请用绝对路径（如 `C:\Users\你\Documents\VPS导出`）。
 - **导入后没看到备注**：VPS 里对应链接 / 爬取任务需要有备注或简介；导入时不要勾选「仅导入带备注」以外的过滤，且「覆盖已存在卡片」关闭时不会更新旧卡片。
+- **卡片备注显示成源码 / Mermaid 或公式不渲染**：确认使用 v0.3.0 并在阅读视图或实时预览中查看；若卡片内笔记含三个反引号，插件会自动用 4 个反引号围栏，手工编辑时也请保留外层围栏数量不少于内容中的反引号数量。
+- **VPS 同步后图片不显示**：确认卡片同目录有 `attachments/<文件名>`，或 VPS 导出目录下有 `assets/<文件名>`；缺失附件时 VPS 会保留原 URI 并在结果弹窗中提示，不会中断其他卡片同步。

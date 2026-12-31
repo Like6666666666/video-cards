@@ -11,7 +11,13 @@ Module._load = function (request, parent, isMain) {
       Setting: class {},
       Notice: class {},
       Modal: class {},
-      requestUrl: async () => ({})
+      requestUrl: async () => ({}),
+      MarkdownRenderer: {
+        render: (app, text, el, sourcePath, component) => {
+          el._rendered = text;
+          el._sourcePath = sourcePath;
+        }
+      }
     };
   }
   return origLoad.apply(this, arguments);
@@ -93,11 +99,13 @@ test('buildVcardBlock → parseVcardSource 往返保持一致', () => {
     favorite: true, vpsId: 'l1', vpsSource: 'link', updatedAt: '2026-01-02T00:00:00.000Z'
   };
   const block = vc.buildVcardBlock(meta);
-  assert.ok(block.startsWith('```vcard\n'));
-  assert.ok(block.endsWith('\n```'));
-  // 内部的三反引号被打散，避免提前闭合代码块
+  // 内容里有 ``` 时围栏自动加长为 4 个反引号，不插入零宽字符，原样保留笔记
+  assert.ok(block.startsWith('````vcard\n'));
+  assert.ok(block.endsWith('\n````'));
   const inner = block.split('\n').slice(1, -1).join('\n');
-  assert.equal(inner.split('\n').some((l) => l.trim() === '```'), false);
+  assert.ok(inner.includes('```危险围栏```'));
+  assert.equal(inner.includes('\u200B'), false);
+  assert.equal(inner.split('\n').some((l) => l.trim() === '````'), false);
 
   const back = vc.parseVcardSource(inner);
   assert.equal(back.url, meta.url);
@@ -109,7 +117,7 @@ test('buildVcardBlock → parseVcardSource 往返保持一致', () => {
   assert.equal(back.videoType, '教育');
   assert.deepEqual(back.tags, ['教程', 'Kotlin']);
   assert.equal(back.note, '单行备注');
-  assert.ok(back.notes.startsWith('第一行\n第二行\n'));
+  assert.equal(back.notes, '第一行\n第二行\n```危险围栏```');
   assert.equal(back.favorite, true);
   assert.equal(back.vpsId, 'l1');
   assert.equal(back.vpsSource, 'link');
@@ -273,4 +281,108 @@ test('importVpsData：批量生成卡片（含备注/笔记）、重复跳过、
   const r4 = await plugin.importVpsData({ data: doc2, overwrite: false, onlyWithNote: true });
   assert.equal(r4.added, 0);
   assert.equal(r4.skipped, 1);
+});
+
+
+test('parseVcardSource：支持 |-, |+, > 折叠块标量与任意键块标量', () => {
+  const src = [
+    'url: https://a.com/v',
+    'note: |-',
+    '  第一行',
+    '    缩进保留',
+    '',
+    '  最后一行',
+    'notes: >',
+    '  折叠第一行',
+    '  折叠第二行',
+    '',
+    '  新段落',
+    'vpsId: |',
+    '  block-id'
+  ].join('\n');
+  const m = vc.parseVcardSource(src);
+  assert.equal(m.note, '第一行\n  缩进保留\n\n最后一行');
+  assert.equal(m.notes, '折叠第一行 折叠第二行\n新段落');
+  assert.equal(m.vpsId, 'block-id');
+});
+
+test('findVcardFence：支持 4+ 反引号与波浪线围栏', () => {
+  const lines = [
+    '# 标题',
+    '````vcard',
+    'url: https://a.com/v',
+    'note: |',
+    '  有 ``` 代码',
+    '```',
+    '````',
+    '后面内容'
+  ];
+  const r = vc.findVcardFence(lines, 0, lines.length - 1);
+  assert.deepEqual(r, { open: 1, close: 6 });
+  const tilde = ['~~~vcard', 'url: https://a.com/v', '~~~'];
+  assert.deepEqual(vc.findVcardFence(tilde, 0, tilde.length - 1), { open: 0, close: 2 });
+  assert.equal(vc.findVcardFence(['```vcard', 'url: x'], 0, 1), null);
+});
+
+test('fenceForText / assetNamesIn / rewriteAssetUris', () => {
+  assert.equal(vc.fenceForText('无围栏'), '```');
+  assert.equal(vc.fenceForText('有 ``` 三个'), '````');
+  assert.equal(vc.fenceForText('有 ```` 四个'), '`````');
+  assert.deepEqual(vc.assetNamesIn('![a](vps-asset://a.png) ![b](vps-asset://b_1.jpg) ![a](vps-asset://a.png)'), ['a.png', 'b_1.jpg']);
+  const out = vc.rewriteAssetUris('![a](vps-asset://a.png) ![b](vps-asset://b.png)', 'attachments', ['a.png']);
+  assert.equal(out, '![a](attachments/a.png) ![b](vps-asset://b.png)');
+  assert.equal(vc.rewriteAssetUris('x vps-asset://a.png', '视频卡片/VPS/attachments/'), 'x 视频卡片/VPS/attachments/a.png');
+});
+
+test('renderNoteMarkdown：优先 MarkdownRenderer 渲染，失败回退纯文本', () => {
+  const classes = [];
+  const el = { addClass: (c) => classes.push(c), createDiv: (o) => { el._fallback = o; }, empty: () => {} };
+  const ok = vc.renderNoteMarkdown({}, {}, el, '**加粗** ![图](attachments/a.png)', '视频卡片/VPS/a.md', '**加粗**');
+  assert.equal(ok, true);
+  assert.ok(classes.includes('markdown-rendered'));
+  assert.equal(el._rendered, '**加粗** ![图](attachments/a.png)');
+  assert.equal(el._sourcePath, '视频卡片/VPS/a.md');
+});
+
+test('importVpsData：复制 assets 到 attachments 并改写 vps-asset:// 引用', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-assets-'));
+  fs.mkdirSync(path.join(tmp, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'assets', 'pic_1.png'), Buffer.from([1, 2, 3, 4]));
+  fs.writeFileSync(path.join(tmp, 'vps-obsidian-cards.json'), JSON.stringify({
+    schema: 'vps-obsidian-cards',
+    assets: [{ name: 'pic_1.png', path: 'assets/pic_1.png' }],
+    items: [{
+      id: 'l1', source: 'link', url: 'https://www.bilibili.com/video/BV1pic',
+      title: '带图卡片', note: '看图 ![图](vps-asset://pic_1.png)', notes: '缺失 ![x](vps-asset://missing.png)'
+    }]
+  }));
+
+  const plugin = Object.create(vc.prototype);
+  plugin.settings = { vpsImportFolder: '视频卡片/VPS', vpsOverwrite: false, vpsImportPath: '' };
+  const files = {};
+  const binaries = {};
+  const folders = [];
+  plugin.app = {
+    vault: {
+      getAbstractFileByPath: (p) => (files[p] !== undefined || binaries[p] !== undefined ? { path: p } : null),
+      create: async (p, content) => { files[p] = content; return { path: p }; },
+      modify: async (f, content) => { files[f.path] = content; },
+      createBinary: async (p, buf) => { binaries[p] = Buffer.from(buf); return { path: p }; },
+      createFolder: async (p) => { folders.push(p); }
+    }
+  };
+  const r = await plugin.importVpsData({ path: tmp });
+  assert.equal(r.added, 1);
+  assert.equal(r.assets, 1);
+  const cardPath = Object.keys(files).find((p) => p.includes('带图卡片-'));
+  assert.ok(cardPath);
+  assert.ok(files[cardPath].includes('note: 看图 ![图](attachments/pic_1.png)'));
+  assert.ok(files[cardPath].includes('notes: 缺失 ![x](vps-asset://missing.png)'));
+  assert.ok(binaries['视频卡片/VPS/attachments/pic_1.png']);
+  assert.deepEqual([...binaries['视频卡片/VPS/attachments/pic_1.png']], [1, 2, 3, 4]);
+  assert.ok(folders.includes('视频卡片/VPS/attachments'));
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

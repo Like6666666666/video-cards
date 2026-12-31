@@ -18,7 +18,7 @@ const CARD_FOLDER = '视频卡片';
 /* 插件更新：下载直链写死，只替换程序文件，data.json 设置永远保留 */
 const UPDATE = {
   repo: 'Like6666666666/video-cards',
-  latest: '0.2.0',
+  latest: '0.3.0',
   page: 'https://github.com/Like6666666666/video-cards/releases/latest',
   base: 'https://github.com/Like6666666666/video-cards/releases/download/{tag}/',
   files: ['main.js', 'manifest.json', 'styles.css'],
@@ -123,6 +123,7 @@ function parseVcardSource(source) {
   let blockKey = '';
   let blockLines = [];
   let blockIndent = 2;
+  let blockFolded = false;
 
   const assign = (k, v) => {
     if (k === 'url') meta.url = v;
@@ -150,9 +151,27 @@ function parseVcardSource(source) {
   };
   const flushBlock = () => {
     if (!blockKey) return;
-    meta[blockKey] = blockLines.join('\n').replace(/\s+$/, '');
+    let text;
+    if (blockFolded) {
+      // YAML 折叠块（>）：相邻非空行用空格连接，空行转为换行
+      let out = '';
+      let first = true;
+      let blanks = 0;
+      for (const ln of blockLines) {
+        if (ln === '') { blanks++; continue; }
+        if (!first) out += blanks > 0 ? '\n'.repeat(blanks) : ' ';
+        out += ln;
+        blanks = 0;
+        first = false;
+      }
+      text = out;
+    } else {
+      text = blockLines.join('\n');
+    }
+    assign(blockKey, text.replace(/\s+$/, ''));
     blockKey = '';
     blockLines = [];
+    blockFolded = false;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -174,13 +193,15 @@ function parseVcardSource(source) {
     if (kv) {
       const k = kv[1].toLowerCase();
       const v = kv[2].trim();
-      if (v === '|' || v === '>') {
+      const bm = v.match(/^([|>])([+-]?)([1-9]?)$/);
+      if (bm) {
         blockKey = k;
+        blockFolded = bm[1] === '>';
         blockLines = [];
         let j = i + 1;
         while (j < lines.length && lines[j].trim() === '') j++;
         const ind = j < lines.length ? lines[j].match(/^\s*/)[0].length : 0;
-        blockIndent = ind > 0 ? ind : 2;
+        blockIndent = bm[3] ? Number(bm[3]) : (ind > 0 ? ind : 2);
         continue;
       }
       assign(k, v);
@@ -214,8 +235,13 @@ function yamlOneLine(v) {
   return String(v == null ? '' : v).replace(/\s*\r?\n\s*/g, ' ').trim();
 }
 
-function safeFence(v) {
-  return String(v == null ? '' : v).replace(/```/g, '`\u200B``');
+// 根据内容动态计算反引号围栏长度：内容中最长连续反引号 + 1（最少 3 个），
+// 这样笔记里出现 ``` 代码块时不会提前闭合 vcard 块，也不破坏原内容。
+function fenceForText(v, min = 3) {
+  const runs = String(v == null ? '' : v).match(/`+/g) || [];
+  let longest = 0;
+  for (const r of runs) longest = Math.max(longest, r.length);
+  return '`'.repeat(Math.max(min || 3, longest + 1));
 }
 
 function vcardMetaFrom(item) {
@@ -243,10 +269,10 @@ function vcardMetaFrom(item) {
 
 function buildVcardBlock(meta) {
   const m = vcardMetaFrom(meta);
-  const lines = ['```vcard'];
-  lines.push(`url: ${m.url}`);
+  const lines = [];
+  lines.push(`url: ${yamlOneLine(m.url)}`);
   const kv = (k, v) => {
-    const s = safeFence(yamlOneLine(v));
+    const s = yamlOneLine(v);
     if (s) lines.push(`${k}: ${s}`);
   };
   kv('title', m.title);
@@ -258,7 +284,7 @@ function buildVcardBlock(meta) {
   kv('videoType', m.videoType);
   if (m.tags.length) kv('tags', m.tags.join(', '));
   const block = (k, v) => {
-    const text = safeFence(String(v == null ? '' : v).trim());
+    const text = String(v == null ? '' : v).trim();
     if (!text) return;
     if (!text.includes('\n')) { lines.push(`${k}: ${yamlOneLine(text)}`); return; }
     lines.push(`${k}: |`);
@@ -273,8 +299,9 @@ function buildVcardBlock(meta) {
   if (m.favorite) lines.push('favorite: true');
   if (m.archived) lines.push('archived: true');
   kv('updatedAt', m.updatedAt);
-  lines.push('```');
-  return lines.join('\n');
+  const body = lines.join('\n');
+  const fence = fenceForText(body);
+  return `${fence}vcard\n${body}\n${fence}`;
 }
 
 /* ---------------- VPS 导出数据归一化（vps-obsidian-cards.json / links.json / crawl.json） ---------------- */
@@ -346,6 +373,28 @@ function normalizeVpsData(data) {
   return out;
 }
 
+/* ---------------- 笔记资源（vps-asset://）导入改写 ---------------- */
+
+function assetNamesIn(text) {
+  const out = [];
+  const seen = new Set();
+  const re = /vps-asset:\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})/g;
+  let m;
+  while ((m = re.exec(String(text || '')))) {
+    if (!seen.has(m[1])) { seen.add(m[1]); out.push(m[1]); }
+  }
+  return out;
+}
+
+function rewriteAssetUris(text, targetDir, onlyNames) {
+  const prefix = String(targetDir || 'attachments').replace(/\/+$/, '');
+  const allowed = onlyNames ? new Set(onlyNames) : null;
+  return String(text || '').replace(/vps-asset:\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,80})/g, (m0, n) => {
+    if (allowed && !allowed.has(n)) return m0;
+    return `${prefix}/${n}`;
+  });
+}
+
 function vpsCardFileName(item) {
   const it = item || {};
   const base = String(it.title || it.url || 'video')
@@ -410,6 +459,55 @@ function pickDirectUrl(info) {
 function extractFirstUrl(text) {
   const m = String(text || '').match(/https?:\/\/[^\s<>"'`）)】\]]+/i);
   return m ? m[0] : '';
+}
+
+/* ---------------- vcard 代码块定位（支持动态长度围栏） ---------------- */
+
+function findVcardFence(lines, from, to) {
+  const lo = Math.max(0, from || 0);
+  const hi = Math.min(lines.length - 1, to == null ? lines.length - 1 : to);
+  let open = -1;
+  let fenceChar = '`';
+  let fenceLen = 3;
+  for (let i = lo; i <= hi; i++) {
+    const m = String(lines[i]).match(/^\s*(`{3,}|~{3,})\s*vcard\s*$/);
+    if (m) { open = i; fenceChar = m[1][0]; fenceLen = m[1].length; break; }
+  }
+  if (open < 0) return null;
+  const closeRe = new RegExp('^\\s*' + (fenceChar === '`' ? '`' : '~') + '{' + fenceLen + ',}\\s*$');
+  for (let i = open + 1; i <= hi; i++) {
+    if (closeRe.test(String(lines[i]))) return { open, close: i };
+  }
+  return null;
+}
+
+/* ---------------- 卡片备注 Markdown 渲染 ---------------- */
+
+function renderNoteMarkdown(app, component, container, text, sourcePath, fallbackText) {
+  container.addClass('markdown-rendered');
+  let rendered = false;
+  try {
+    const obs = require('obsidian');
+    const MarkdownRenderer = obs && obs.MarkdownRenderer;
+    if (MarkdownRenderer && typeof MarkdownRenderer.render === 'function') {
+      MarkdownRenderer.render(app, text, container, sourcePath || '', component);
+      rendered = true;
+    } else if (MarkdownRenderer && typeof MarkdownRenderer.renderMarkdown === 'function') {
+      MarkdownRenderer.renderMarkdown(text, container, sourcePath || '', component);
+      rendered = true;
+    }
+  } catch (e) {
+    console.warn('video-cards: render markdown note failed', e);
+  }
+  if (!rendered) {
+    try { container.empty(); } catch (e) { container.textContent = ''; }
+    if (typeof container.createDiv === 'function') {
+      container.createDiv({ cls: 'vc-note-plain', text: fallbackText == null ? text : fallbackText });
+    } else {
+      container.textContent = text;
+    }
+  }
+  return rendered;
 }
 
 /* ---------------- 播放 Modal ---------------- */
@@ -640,15 +738,16 @@ class NoteEditModal extends Modal {
     contentEl.addClass('vc-note-modal');
     contentEl.createEl('h2', { text: '编辑卡片备注与笔记' });
     if (this.opts.title) contentEl.createEl('p', { cls: 'vc-modal-hint', text: this.opts.title });
-    contentEl.createEl('label', { cls: 'vc-field-label', text: '备注（短文本，显示在卡片简介位置）' });
-    this.noteInput = contentEl.createEl('input', {
-      cls: 'vc-note-input',
-      attr: { type: 'text', placeholder: '一句话备注…', value: this.opts.note || '' }
+    contentEl.createEl('label', { cls: 'vc-field-label', text: '备注（支持 Markdown / 图片 / Mermaid / 公式，显示在卡片上）' });
+    this.noteInput = contentEl.createEl('textarea', {
+      cls: 'vc-note-input vc-notes-input',
+      attr: { rows: '4', placeholder: '可写多行备注，支持 Markdown、图片、思维导图、Mermaid、公式…' }
     });
-    contentEl.createEl('label', { cls: 'vc-field-label', text: '笔记（多行，自动换行保存）' });
+    this.noteInput.value = this.opts.note || '';
+    contentEl.createEl('label', { cls: 'vc-field-label', text: '补充笔记（多行，显示在备注下方）' });
     this.notesInput = contentEl.createEl('textarea', {
       cls: 'vc-notes-input',
-      attr: { rows: '8', placeholder: '可写多行笔记…' }
+      attr: { rows: '5', placeholder: '可写多行笔记…' }
     });
     this.notesInput.value = this.opts.notes || '';
     const row = contentEl.createDiv({ cls: 'vc-modal-row' });
@@ -762,7 +861,9 @@ class VpsImportModal extends Modal {
           overwrite: !!this.overwrite.checked
         });
         new Notice(
-          `VPS 导入完成：新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}（共 ${r.total} 条，目录 ${r.folder}）`,
+          `VPS 导入完成：新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}` +
+            (r.assets ? ` · 附件 ${r.assets}` : '') +
+            `（共 ${r.total} 条，目录 ${r.folder}）`,
           9000
         );
         this.close();
@@ -1403,6 +1504,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
     }
 
     // 备注 / 笔记（来自 VPS 或卡片 note / notes 字段）
+    // 用 Obsidian 自带 MarkdownRenderer 渲染：支持 Markdown、图片、Mermaid、MathJax、代码块
     const noteText = String(parsed.note || '').trim();
     const notesText = String(parsed.notes || '').trim();
     if (noteText || notesText) {
@@ -1410,12 +1512,14 @@ module.exports = class VideoCardsPlugin extends Plugin {
       if (noteText) {
         const b = noteBox.createDiv({ cls: 'vc-note-block' });
         b.createSpan({ cls: 'vc-note-label', text: '备注' });
-        b.createDiv({ cls: 'vc-note-text', text: noteText });
+        const el = b.createDiv({ cls: 'vc-note-text vc-note-md' });
+        renderNoteMarkdown(this.app, this, el, noteText, ctx && ctx.sourcePath, noteText);
       }
       if (notesText) {
         const b = noteBox.createDiv({ cls: 'vc-note-block' });
         b.createSpan({ cls: 'vc-note-label', text: '笔记' });
-        b.createDiv({ cls: 'vc-note-text', text: notesText });
+        const el = b.createDiv({ cls: 'vc-note-text vc-note-md' });
+        renderNoteMarkdown(this.app, this, el, notesText, ctx && ctx.sourcePath, notesText);
       }
     }
 
@@ -1541,7 +1645,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
     new VpsImportModal(this.app, this).open();
   }
 
-  async readVpsSource(pathStr) {
+  async readVpsSourceWithDir(pathStr) {
     const os = require('os');
     let p = String(pathStr || '').trim();
     if (!p) p = path.join(this.vaultBase(), 'VPS导出', 'vps-obsidian-cards.json');
@@ -1566,22 +1670,76 @@ module.exports = class VideoCardsPlugin extends Plugin {
     for (const c of candidates) {
       try {
         if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-          return JSON.parse(fs.readFileSync(c, 'utf8'));
+          return { data: JSON.parse(fs.readFileSync(c, 'utf8')), file: c, dir: path.dirname(c) };
         }
       } catch (e) { /* 尝试下一个 */ }
     }
     throw new Error(`无法读取 VPS 导出文件：${p}（请确认是 vps-obsidian-cards.json / links.json / crawl.json 或其所在目录）`);
   }
 
+  async readVpsSource(pathStr) {
+    return (await this.readVpsSourceWithDir(pathStr)).data;
+  }
+
   async importVpsData(opts) {
     const o = opts || {};
-    const data = o.data || await this.readVpsSource(o.path || this.settings.vpsImportPath || '');
+    let data = o.data;
+    let sourceDir = o.sourceDir || '';
+    const pathArg = o.path || this.settings.vpsImportPath || '';
+    if (!data) {
+      const res = await this.readVpsSourceWithDir(pathArg);
+      data = res.data;
+      sourceDir = res.dir;
+    } else if (!sourceDir && pathArg) {
+      try {
+        const res = await this.readVpsSourceWithDir(pathArg);
+        sourceDir = res.dir;
+      } catch (e) { /* 仅传 data 时允许没有源目录 */ }
+    }
     let items = normalizeVpsData(data);
     if (o.onlyWithNote) items = items.filter((it) => it.note || it.notes);
     const folder = String(this.settings.vpsImportFolder || '视频卡片/VPS').replace(/^\/+|\/+$/g, '') || '视频卡片/VPS';
     await this.ensureFolder(folder);
     let added = 0, updated = 0, skipped = 0;
-    for (const item of items) {
+    const attFolder = `${folder}/attachments`;
+    const copiedAssets = new Set();
+    const copyAsset = async (name) => {
+      if (!sourceDir || copiedAssets.has(name)) return copiedAssets.has(name);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(name) || name.includes('..')) return false;
+      const src = path.join(sourceDir, 'assets', name);
+      let ok = false;
+      try { ok = fs.existsSync(src) && fs.statSync(src).isFile(); } catch (e) { ok = false; }
+      if (!ok) return false;
+      const destPath = `${attFolder}/${name}`;
+      if (this.app.vault.getAbstractFileByPath(destPath)) { copiedAssets.add(name); return true; }
+      try {
+        await this.ensureFolder(attFolder);
+        const buf = fs.readFileSync(src);
+        if (typeof this.app.vault.createBinary === 'function') {
+          await this.app.vault.createBinary(destPath, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        } else {
+          await this.app.vault.create(destPath, buf.toString('base64'));
+        }
+        copiedAssets.add(name);
+        return true;
+      } catch (e) {
+        console.warn('video-cards: copy asset failed', name, e);
+        return false;
+      }
+    };
+    for (const original of items) {
+      let item = original;
+      const names = assetNamesIn(`${item.note || ''}\n${item.notes || ''}`);
+      if (names.length) {
+        const okNames = [];
+        for (const n of names) { if (await copyAsset(n)) okNames.push(n); }
+        if (okNames.length) {
+          item = Object.assign({}, item, {
+            note: rewriteAssetUris(item.note, 'attachments', okNames),
+            notes: rewriteAssetUris(item.notes, 'attachments', okNames)
+          });
+        }
+      }
       const fname = vpsCardFileName(item);
       const p = `${folder}/${fname}`;
       const content = buildVpsCardFile(item);
@@ -1594,7 +1752,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
         added++;
       }
     }
-    return { added, updated, skipped, total: items.length, folder };
+    return { added, updated, skipped, total: items.length, folder, assets: copiedAssets.size };
   }
 
   /* ---------- 卡片备注 / 笔记编辑（写回 vcard 代码块） ---------- */
@@ -1646,16 +1804,9 @@ module.exports = class VideoCardsPlugin extends Plugin {
       const end = Number.isFinite(info.lineEnd) ? info.lineEnd : lines.length - 1;
       const from = Math.max(0, start - 2);
       const to = Math.min(lines.length - 1, end + 2);
-      let open = -1;
-      let close = -1;
-      for (let i = from; i <= to; i++) {
-        if (/^\s*```vcard\s*$/.test(lines[i])) { open = i; break; }
-      }
-      if (open < 0) return data;
-      for (let i = open + 1; i <= to; i++) {
-        if (/^\s*```\s*$/.test(lines[i])) { close = i; break; }
-      }
-      if (close < 0) return data;
+      const range = findVcardFence(lines, from, to);
+      if (!range) return data;
+      const { open, close } = range;
       const innerRaw = lines.slice(open + 1, close).join('\n');
       const merged = Object.assign(
         {},
@@ -1664,7 +1815,7 @@ module.exports = class VideoCardsPlugin extends Plugin {
         { note: note || '', notes: notes || '' }
       );
       const block = buildVcardBlock(merged).split('\n');
-      const out = lines.slice(0, open + 1).concat(block.slice(1, -1), lines.slice(close));
+      const out = lines.slice(0, open).concat(block, lines.slice(close + 1));
       changed = true;
       return out.join('\n');
     });
@@ -1781,3 +1932,8 @@ module.exports.normalizeVpsItem = normalizeVpsItem;
 module.exports.buildVpsCardFile = buildVpsCardFile;
 module.exports.vpsCardFileName = vpsCardFileName;
 module.exports.shortHash = shortHash;
+module.exports.fenceForText = fenceForText;
+module.exports.assetNamesIn = assetNamesIn;
+module.exports.rewriteAssetUris = rewriteAssetUris;
+module.exports.findVcardFence = findVcardFence;
+module.exports.renderNoteMarkdown = renderNoteMarkdown;

@@ -321,3 +321,27 @@
 .vc-import-more { color: var(--text-faint); font-size: 11.5px; }
 .vc-import-options { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
 .vc-import-check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
+
+/* v0.3.0：卡片备注 / 笔记 Markdown 渲染（图片 / 表格 / 代码块 / Mermaid / 公式） */
+.vc-note-md {
+  white-space: normal;
+}
+.vc-note-md > :first-child { margin-top: 0; }
+.vc-note-md > :last-child { margin-bottom: 0; }
+.vc-note-md p { margin: 0 0 6px; }
+.vc-note-md ul, .vc-note-md ol { margin: 4px 0 6px; padding-left: 18px; }
+.vc-note-md pre {
+  white-space: pre;
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.vc-note-md code { font-size: 11.5px; }
+.vc-note-md img { max-width: 100%; height: auto; border-radius: 6px; }
+.vc-note-md table { font-size: 11.5px; }
+.vc-note-md .mermaid { overflow-x: auto; }
+.vc-note-md .math-block { overflow-x: auto; }
+.vc-note-plain { white-space: pre-wrap; }
+.vc-note-modal textarea.vc-note-input { min-height: 88px; }
